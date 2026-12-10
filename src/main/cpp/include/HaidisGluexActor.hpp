@@ -6,9 +6,8 @@
  * 12000, Jefferson Ave, Newport News, VA 23606
  * Phone : (757)-269-7100
  *
- * ERSAP actor that interfaces with ET system to process GluEx physics event data.
- * Receives SINT32 trigger from Java source, reads events from ET system,
- * and processes four-vector physics data with kinematic fit results for eta meson analysis.
+ * ERSAP actor that processes GluEx physics event data delivered over the
+ * AFECS transient (xMsg) transport by EjfatReceiverActor.
  *
  * @author gurjyan
  * @project ersap-actor
@@ -20,7 +19,6 @@
 #include <ersap/engine.hpp>
 #include <ersap/engine_data.hpp>
 #include <ersap/engine_data_type.hpp>
-#include <et.h>
 #include <string>
 #include <memory>
 #include <set>
@@ -84,23 +82,22 @@ struct GluexAnalysisResult {
 };
 
 /**
- * ERSAP engine that bridges Java trigger signals to ET system event processing
- * for GluEx eta meson Dalitz analysis.
+ * ERSAP engine that consumes reassembled EJFAT events (as published by
+ * EjfatReceiverActor) and performs GluEx eta-meson Dalitz analysis.
  *
  * Architecture:
- * 1. Java UniAdapterSourceEngine sends SINT32 trigger value
- * 2. HaidisGluexActor validates trigger and reads next event from ET system
- * 3. ET payload layout: [data_id (8 bytes)] [N × 20 doubles physics events]
- *    Each physics event: 16 four-vector components + 3 kfit scalars + 1 reserved field
- * 4. Performs eta meson Dalitz analysis with event selection
- * 5. Returns event to ET system and outputs Dalitz coordinates for passing events
- *
- * The SINT32 input serves solely as a trigger signal and carries no semantic data.
+ * 1. EjfatReceiverActor forwards a BYTES payload per event over AFECS/xMsg.
+ * 2. Input payload layout (little-endian, native host order):
+ *      [data_id (8 bytes, double)] [N × 20 doubles physics events]
+ *    Each physics event: 16 four-vector components + 3 kfit scalars + 1 reserved field.
+ * 3. Performs eta meson Dalitz analysis with event selection.
+ * 4. Emits an ARRAY_DOUBLE: [data_id][X0][Y0]...[Xk][Yk] for passing events,
+ *    or an empty array when nothing passes.
  */
 class HaidisGluexActor : public ersap::Engine {
 public:
     HaidisGluexActor() = default;
-    virtual ~HaidisGluexActor();
+    virtual ~HaidisGluexActor() = default;
 
     // Engine interface implementation
     ersap::EngineData configure(ersap::EngineData& input) override;
@@ -126,18 +123,8 @@ private:
 
     // Configuration parameters
     bool verbose_ = false;
-    std::string etFilename_;
-    std::string etHost_ = "localhost";
-    int etPort_ = ET_SERVER_PORT;
-    std::string stationName_ = "ERSAP_GLUEX_PROCESSOR";
     double dalitzVarMin_ = -1.0;
     double dalitzVarMax_ =  1.0;
-
-    // ET system handles
-    et_sys_id etSys_ = nullptr;
-    et_att_id etAtt_ = 0;
-    et_stat_id etStat_ = 0;
-    bool etConnected_ = false;
 
     // Statistics
     std::size_t executeCallCount_ = 0;  // Track how many times execute() is called
@@ -145,12 +132,8 @@ private:
     std::size_t errorCount_ = 0;
     std::size_t passedEventCount_ = 0;
 
-    // Minimum ET payload: 1 data_id double (prepended) + at least one 20-double physics event
+    // Minimum input payload: 1 data_id double (prepended) + at least one 20-double physics event
     static constexpr std::size_t EXPECTED_SIZE = sizeof(double) + 20 * sizeof(double);
-
-    // Helper methods for ET system management
-    bool initializeET();
-    void cleanupET();
 
     // Helper methods for data processing and output
     void printEventData(const EventData& ev) const;

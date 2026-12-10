@@ -248,6 +248,22 @@ set_target_properties(CodaTimeFrameBinaryPrinterActor PROPERTIES
     PUBLIC_HEADER "${BINARY_ACTOR_HEADERS}"
 )
 
+# HaidisGluexActor consumes BYTES over AFECS (from EjfatReceiverActor) and
+# no longer depends on ET; build it unconditionally.
+add_library(HaidisGluexActor SHARED ${HAIDIS_GLUEX_ACTOR_SOURCES} ${HAIDIS_GLUEX_ACTOR_HEADERS})
+
+target_compile_features(HaidisGluexActor PUBLIC cxx_std_17)
+
+target_link_libraries(HaidisGluexActor
+    ${ERSAP_LIBRARY}
+)
+
+set_target_properties(HaidisGluexActor PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION 1
+    PUBLIC_HEADER "${HAIDIS_GLUEX_ACTOR_HEADERS}"
+)
+
 # Create shared library for the HaidisActor (if ET library is available)
 if(BUILD_HAIDIS_ACTOR)
     add_library(HaidisActor SHARED ${HAIDIS_ACTOR_SOURCES} ${HAIDIS_ACTOR_HEADERS})
@@ -266,25 +282,6 @@ if(BUILD_HAIDIS_ACTOR)
         VERSION ${PROJECT_VERSION}
         SOVERSION 1
         PUBLIC_HEADER "${HAIDIS_ACTOR_HEADERS}"
-    )
-
-    # Create shared library for the HaidisGluexActor
-    add_library(HaidisGluexActor SHARED ${HAIDIS_GLUEX_ACTOR_SOURCES} ${HAIDIS_GLUEX_ACTOR_HEADERS})
-
-    # Require C++17 for this target
-    target_compile_features(HaidisGluexActor PUBLIC cxx_std_17)
-
-    # Link libraries for HaidisGluexActor
-    target_link_libraries(HaidisGluexActor
-        ${ERSAP_LIBRARY}
-        ${ET_LIBRARY}
-    )
-
-    # Set library properties for HaidisGluexActor
-    set_target_properties(HaidisGluexActor PROPERTIES
-        VERSION ${PROJECT_VERSION}
-        SOVERSION 1
-        PUBLIC_HEADER "${HAIDIS_GLUEX_ACTOR_HEADERS}"
     )
 
     # Create shared library for the HaidisLinkActor
@@ -311,32 +308,29 @@ if(BUILD_HAIDIS_ACTOR)
         SOVERSION 1
         PUBLIC_HEADER "${HAIDIS_LINK_ACTOR_HEADERS}"
     )
-
-    # Create shared library for the HaidisGluexLinkActor
-    add_library(HaidisGluexLinkActor SHARED ${HAIDIS_GLUEX_LINK_ACTOR_SOURCES} ${HAIDIS_GLUEX_LINK_ACTOR_HEADERS})
-
-    # Require C++17 for this target
-    target_compile_features(HaidisGluexLinkActor PUBLIC cxx_std_17)
-
-    # Include shmem_writer.hpp from haidis_connectors
-    target_include_directories(HaidisGluexLinkActor PRIVATE ${SHMEM_WRITER_INCLUDE_DIR})
-
-    # Link libraries for HaidisGluexLinkActor.
-    # -lrt and -lpthread are required by shmem_writer on Linux (shm_open, sem_open).
-    target_link_libraries(HaidisGluexLinkActor
-        ${ERSAP_LIBRARY}
-        ${SHMEM_WRITER_LIBRARY}
-        $<$<PLATFORM_ID:Linux>:rt>
-        $<$<PLATFORM_ID:Linux>:pthread>
-    )
-
-    # Set library properties for HaidisGluexLinkActor
-    set_target_properties(HaidisGluexLinkActor PROPERTIES
-        VERSION ${PROJECT_VERSION}
-        SOVERSION 1
-        PUBLIC_HEADER "${HAIDIS_GLUEX_LINK_ACTOR_HEADERS}"
-    )
 endif()
+
+# HaidisGluexLinkActor depends on shmem_writer only (no ET), so build it
+# alongside HaidisGluexActor independently of BUILD_HAIDIS_ACTOR.
+add_library(HaidisGluexLinkActor SHARED ${HAIDIS_GLUEX_LINK_ACTOR_SOURCES} ${HAIDIS_GLUEX_LINK_ACTOR_HEADERS})
+
+target_compile_features(HaidisGluexLinkActor PUBLIC cxx_std_17)
+
+target_include_directories(HaidisGluexLinkActor PRIVATE ${SHMEM_WRITER_INCLUDE_DIR})
+
+# -lrt and -lpthread are required by shmem_writer on Linux (shm_open, sem_open).
+target_link_libraries(HaidisGluexLinkActor
+    ${ERSAP_LIBRARY}
+    ${SHMEM_WRITER_LIBRARY}
+    $<$<PLATFORM_ID:Linux>:rt>
+    $<$<PLATFORM_ID:Linux>:pthread>
+)
+
+set_target_properties(HaidisGluexLinkActor PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION 1
+    PUBLIC_HEADER "${HAIDIS_GLUEX_LINK_ACTOR_HEADERS}"
+)
 
 # Installation rules for all libraries
 if(BUILD_HAIDIS_ACTOR)
@@ -345,7 +339,7 @@ if(BUILD_HAIDIS_ACTOR)
         PUBLIC_HEADER DESTINATION include/ersap-actor-cpp
     )
 else()
-    install(TARGETS CodaTimeFrameDataType CodaTimeFrameBinaryDataType CodaTimeFramePrinterActor CodaTimeFrameBinaryPrinterActor
+    install(TARGETS CodaTimeFrameDataType CodaTimeFrameBinaryDataType CodaTimeFramePrinterActor CodaTimeFrameBinaryPrinterActor HaidisGluexActor HaidisGluexLinkActor
         LIBRARY DESTINATION lib
         PUBLIC_HEADER DESTINATION include/ersap-actor-cpp
     )
