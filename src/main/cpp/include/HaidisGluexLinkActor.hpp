@@ -71,6 +71,10 @@ namespace coda {
  *   "consumer_retry_sec" : int    - after a write times out (no consumer acknowledging),
  *                                   drop batches without waiting for this many seconds
  *                                   before trying to write again           (default 10, >= 0)
+ *   "consumer_probe_ms"  : int    - until a consumer has acknowledged a write, wait only
+ *                                   this long for it (default 100, >= 0); once a
+ *                                   consumer is confirmed the full ShmemWriter
+ *                                   timeout (WRITE_TIMEOUT_SEC) applies
  *
  * Thread safety:
  *   ERSAP calls execute() on one engine instance from up to pool_size worker
@@ -127,6 +131,8 @@ private:
 
     // Consumer back-off: after write_data times out, skip writes until this time
     int consumer_retry_sec_ = 10;
+    int consumer_probe_ms_  = 100;
+    bool consumer_alive_    = false;  // a write was acknowledged since the last timeout
     std::chrono::steady_clock::time_point next_write_attempt_{};
 
     // Guards every member above; execute() runs concurrently on worker threads

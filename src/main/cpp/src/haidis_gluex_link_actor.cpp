@@ -77,6 +77,15 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
                     return output;
                 }
             }
+            if (!config["consumer_probe_ms"].is_null()) {
+                consumer_probe_ms_ = config["consumer_probe_ms"].int_value();
+                if (consumer_probe_ms_ < 0) {
+                    output.set_status(ersap::EngineStatus::ERROR);
+                    output.set_description("consumer_probe_ms must be >= 0, got " + std::to_string(consumer_probe_ms_));
+                    std::cerr << "HaidisGluexLinkActor: consumer_probe_ms must be >= 0" << std::endl;
+                    return output;
+                }
+            }
             if (!config["data_id_number"].is_null()) {
                 data_id_number_ = config["data_id_number"].int_value();
                 if (data_id_number_ <= 0) {
@@ -98,6 +107,7 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
                 std::cout << "  - bunch_size:         " << batch_size_         << std::endl;
                 std::cout << "  - data_id_number:     " << data_id_number_     << std::endl;
                 std::cout << "  - consumer_retry_sec: " << consumer_retry_sec_ << std::endl;
+                std::cout << "  - consumer_probe_ms:  " << consumer_probe_ms_  << std::endl;
             }
 
         } catch (const std::exception& e) {
@@ -125,6 +135,7 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
     data_buffers_.assign(data_id_number_, std::vector<double>{});
     event_counts_.assign(data_id_number_, 0);
     next_write_attempt_ = std::chrono::steady_clock::time_point{};
+    consumer_alive_ = false;
 
     if (verbose_) {
         std::cout << "HaidisGluexLinkActor configured successfully" << std::endl;
@@ -269,20 +280,33 @@ ersap::EngineData HaidisGluexLinkActor::execute(ersap::EngineData& input) {
                 output.set_data(ersap::type::ARRAY_DOUBLE, empty);
                 eventCount_++;
                 return output;
-            } else if (!writer_->write_data(buffer, 2, dims, data_id)) {
+            } else if (!writer_->write_data(buffer, 2, dims, data_id,
+                                            // Until a consumer is confirmed, only probe briefly so a
+                                            // missing consumer never stalls the pipeline (and the
+                                            // workers waiting on state_mutex_) for WRITE_TIMEOUT_SEC.
+                                            consumer_alive_ ? -1 : consumer_probe_ms_)) {
                 const int saved_errno = errno;
                 buffer.clear();
                 event_counts_[data_id] = 0;
                 if (saved_errno == ETIMEDOUT) {
+                    const bool was_alive = consumer_alive_;
+                    consumer_alive_ = false;
                     droppedBatchCount_++;
                     next_write_attempt_ = std::chrono::steady_clock::now()
                                         + std::chrono::seconds(consumer_retry_sec_);
-                    std::cerr << "HaidisGluexLinkActor: write_data timed out after "
-                              << ShmemWriter::WRITE_TIMEOUT_SEC << "s, dropping batch for data_id "
-                              << data_id << " (event " << eventCount_ << "); no consumer is "
-                              << "acknowledging, dropping batches for the next "
-                              << consumer_retry_sec_ << "s (dropped so far: "
-                              << droppedBatchCount_ << ")" << std::endl;
+                    if (was_alive) {
+                        std::cerr << "HaidisGluexLinkActor: write_data timed out after "
+                                  << ShmemWriter::WRITE_TIMEOUT_SEC << "s, dropping batch for data_id "
+                                  << data_id << " (event " << eventCount_ << "); consumer stopped "
+                                  << "acknowledging, dropping batches and probing every "
+                                  << consumer_retry_sec_ << "s (dropped so far: "
+                                  << droppedBatchCount_ << ")" << std::endl;
+                    } else {
+                        std::cerr << "HaidisGluexLinkActor: no shared-memory consumer acknowledging "
+                                  << "(probe " << consumer_probe_ms_ << " ms); dropping batches, next probe in "
+                                  << consumer_retry_sec_ << "s (dropped so far: "
+                                  << droppedBatchCount_ << ")" << std::endl;
+                    }
                     std::vector<double> empty;
                     output.set_data(ersap::type::ARRAY_DOUBLE, empty);
                     eventCount_++;
@@ -300,6 +324,12 @@ ersap::EngineData HaidisGluexLinkActor::execute(ersap::EngineData& input) {
                 }
             } else {
                 consecutiveFailures_ = 0;
+                if (!consumer_alive_) {
+                    std::cout << "HaidisGluexLinkActor: shared-memory consumer is acknowledging; "
+                                 "resuming writes (dropped while absent: "
+                              << droppedBatchCount_ << ")" << std::endl;
+                    consumer_alive_ = true;
+                }
                 if (verbose_) {
                     std::cout << "  BATCH FLUSHED: data_id=" << data_id
                               << " doubles_written=" << buffer.size()
