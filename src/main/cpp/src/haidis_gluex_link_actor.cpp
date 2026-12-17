@@ -31,6 +31,7 @@ namespace coda {
 
 ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
     auto output = ersap::EngineData{};
+    std::lock_guard<std::mutex> lock(state_mutex_);
 
     std::cout << "\nDEBUG: HaidisGluexLinkActor::configure() called" << std::endl;
     std::cout << "  Input MIME type: " << input.mime_type() << std::endl;
@@ -67,6 +68,15 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
                     return output;
                 }
             }
+            if (!config["consumer_retry_sec"].is_null()) {
+                consumer_retry_sec_ = config["consumer_retry_sec"].int_value();
+                if (consumer_retry_sec_ < 0) {
+                    output.set_status(ersap::EngineStatus::ERROR);
+                    output.set_description("consumer_retry_sec must be >= 0, got " + std::to_string(consumer_retry_sec_));
+                    std::cerr << "HaidisGluexLinkActor: consumer_retry_sec must be >= 0" << std::endl;
+                    return output;
+                }
+            }
             if (!config["data_id_number"].is_null()) {
                 data_id_number_ = config["data_id_number"].int_value();
                 if (data_id_number_ <= 0) {
@@ -85,8 +95,9 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
                 std::cout << "  - sem_name:           " << sem_name_           << std::endl;
                 std::cout << "  - sem_ack_name:       " << sem_ack_name_       << std::endl;
                 std::cout << "  - shmem_size:         " << shmem_size_         << std::endl;
-                std::cout << "  - batch_size:         " << batch_size_         << std::endl;
+                std::cout << "  - bunch_size:         " << batch_size_         << std::endl;
                 std::cout << "  - data_id_number:     " << data_id_number_     << std::endl;
+                std::cout << "  - consumer_retry_sec: " << consumer_retry_sec_ << std::endl;
             }
 
         } catch (const std::exception& e) {
@@ -113,6 +124,7 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
     // Initialize per-data-ID batch buffers (reset on every configure call)
     data_buffers_.assign(data_id_number_, std::vector<double>{});
     event_counts_.assign(data_id_number_, 0);
+    next_write_attempt_ = std::chrono::steady_clock::time_point{};
 
     if (verbose_) {
         std::cout << "HaidisGluexLinkActor configured successfully" << std::endl;
@@ -124,6 +136,11 @@ ersap::EngineData HaidisGluexLinkActor::configure(ersap::EngineData& input) {
 ersap::EngineData HaidisGluexLinkActor::execute(ersap::EngineData& input) {
 
     auto output = ersap::EngineData{};
+
+    // ERSAP runs execute() concurrently on pool_size worker threads that share
+    // this engine instance; serialize access to the batch buffers, writer and
+    // counters. Unsynchronized inserts into data_buffers_ corrupt the heap.
+    std::lock_guard<std::mutex> lock(state_mutex_);
 
     // Gate 1: shmem writing disabled — return empty immediately
     if (!enable_shmem_write_) {
@@ -240,14 +257,32 @@ ersap::EngineData HaidisGluexLinkActor::execute(ersap::EngineData& input) {
                           << " bytes), dropping batch for data_id " << data_id << std::endl;
                 buffer.clear();
                 event_counts_[data_id] = 0;
+                droppedBatchCount_++;
+            } else if (std::chrono::steady_clock::now() < next_write_attempt_) {
+                // Consumer back-off: a recent write timed out, so no reader is
+                // acknowledging. Drop without waiting instead of blocking every
+                // call for WRITE_TIMEOUT_SEC, which backs up the whole pipeline.
+                buffer.clear();
+                event_counts_[data_id] = 0;
+                droppedBatchCount_++;
+                std::vector<double> empty;
+                output.set_data(ersap::type::ARRAY_DOUBLE, empty);
+                eventCount_++;
+                return output;
             } else if (!writer_->write_data(buffer, 2, dims, data_id)) {
                 const int saved_errno = errno;
                 buffer.clear();
                 event_counts_[data_id] = 0;
                 if (saved_errno == ETIMEDOUT) {
+                    droppedBatchCount_++;
+                    next_write_attempt_ = std::chrono::steady_clock::now()
+                                        + std::chrono::seconds(consumer_retry_sec_);
                     std::cerr << "HaidisGluexLinkActor: write_data timed out after "
                               << ShmemWriter::WRITE_TIMEOUT_SEC << "s, dropping batch for data_id "
-                              << data_id << " (event " << eventCount_ << ")" << std::endl;
+                              << data_id << " (event " << eventCount_ << "); no consumer is "
+                              << "acknowledging, dropping batches for the next "
+                              << consumer_retry_sec_ << "s (dropped so far: "
+                              << droppedBatchCount_ << ")" << std::endl;
                     std::vector<double> empty;
                     output.set_data(ersap::type::ARRAY_DOUBLE, empty);
                     eventCount_++;
@@ -290,6 +325,7 @@ ersap::EngineData HaidisGluexLinkActor::execute(ersap::EngineData& input) {
             std::cout << "  Dropped (malformed):  " << droppedEventCount_ << std::endl;
             std::cout << "  Write failures:       " << writeFailureCount_ << std::endl;
             std::cout << "  Consecutive failures: " << consecutiveFailures_ << std::endl;
+            std::cout << "  Dropped batches:      " << droppedBatchCount_ << std::endl;
         }
 
         // Pass current event's data through to downstream actors (data_id stripped)

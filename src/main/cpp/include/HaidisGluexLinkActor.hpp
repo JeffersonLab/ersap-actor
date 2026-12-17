@@ -22,8 +22,10 @@
 #include <ersap/engine.hpp>
 #include <ersap/engine_data.hpp>
 #include <ersap/engine_data_type.hpp>
+#include <chrono>
 #include <string>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <vector>
 #include <cstdint>
@@ -64,8 +66,17 @@ namespace coda {
  *   "sem_name"           : string - data-ready semaphore name             (default "/haidis_gluex_sem")
  *   "sem_ack_name"       : string - buffer-free semaphore name            (default "/haidis_gluex_sem_ack")
  *   "shmem_size"         : int    - shared memory size bytes              (default 10485760 = 10 MB)
- *   "batch_size"         : int    - events to accumulate before writing   (default 1, must be > 0)
+ *   "bunch_size"         : int    - events to accumulate before writing   (default 1, must be > 0)
  *   "data_id_number"     : int    - number of distinct data IDs expected  (default 1, must be > 0)
+ *   "consumer_retry_sec" : int    - after a write times out (no consumer acknowledging),
+ *                                   drop batches without waiting for this many seconds
+ *                                   before trying to write again           (default 10, >= 0)
+ *
+ * Thread safety:
+ *   ERSAP calls execute() on one engine instance from up to pool_size worker
+ *   threads at once. All mutable state (configuration, writer, batch buffers,
+ *   statistics) is guarded by state_mutex_. There is a single shared-memory
+ *   region, so writes are serialized anyway.
  */
 class HaidisGluexLinkActor : public ersap::Engine {
 public:
@@ -112,6 +123,14 @@ private:
     std::size_t writeFailureCount_ = 0;
     std::size_t consecutiveFailures_ = 0;
     std::size_t droppedEventCount_ = 0;  // Malformed events rejected at input
+    std::size_t droppedBatchCount_ = 0;  // Batches dropped (timeout, back-off, oversize)
+
+    // Consumer back-off: after write_data times out, skip writes until this time
+    int consumer_retry_sec_ = 10;
+    std::chrono::steady_clock::time_point next_write_attempt_{};
+
+    // Guards every member above; execute() runs concurrently on worker threads
+    std::mutex state_mutex_;
 
     // Helper methods
     void printReceivedData(const std::vector<double>& data) const;

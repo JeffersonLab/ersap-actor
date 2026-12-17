@@ -19,6 +19,7 @@
 #include <ersap/engine.hpp>
 #include <ersap/engine_data.hpp>
 #include <ersap/engine_data_type.hpp>
+#include <atomic>
 #include <string>
 #include <memory>
 #include <set>
@@ -126,11 +127,12 @@ private:
     double dalitzVarMin_ = -1.0;
     double dalitzVarMax_ =  1.0;
 
-    // Statistics
-    std::size_t executeCallCount_ = 0;  // Track how many times execute() is called
-    std::size_t eventCount_ = 0;
-    std::size_t errorCount_ = 0;
-    std::size_t passedEventCount_ = 0;
+    // Statistics. Atomic because ERSAP calls execute() concurrently on
+    // pool_size worker threads sharing this engine instance.
+    std::atomic<std::size_t> executeCallCount_{0};  // Track how many times execute() is called
+    std::atomic<std::size_t> eventCount_{0};
+    std::atomic<std::size_t> errorCount_{0};
+    std::atomic<std::size_t> passedEventCount_{0};
 
     // Minimum input payload: 1 data_id double (prepended) + at least one 20-double physics event
     static constexpr std::size_t EXPECTED_SIZE = sizeof(double) + 20 * sizeof(double);
